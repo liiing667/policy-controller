@@ -39,6 +39,7 @@ import (
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
 	"github.com/sigstore/policy-controller/pkg/apis/config"
 	policyduckv1beta1 "github.com/sigstore/policy-controller/pkg/apis/duck/v1beta1"
+	"github.com/sigstore/policy-controller/pkg/apis/policy/v1alpha1"
 	policycontrollerconfig "github.com/sigstore/policy-controller/pkg/config"
 	pctuf "github.com/sigstore/policy-controller/pkg/tuf"
 	webhookcip "github.com/sigstore/policy-controller/pkg/webhook/clusterimagepolicy"
@@ -881,6 +882,7 @@ func ValidatePolicyAttestationsForAuthority(ctx context.Context, ref name.Refere
 		logging.FromContext(ctx).Errorf("failed creating checkopts client: %v", err)
 		return nil, fmt.Errorf("creating CheckOpts: %w", err)
 	}
+	attestationPolicyOptions := newAttestationPolicy(ctx, authority)
 
 	verifiedAttestations := []oci.Signature{}
 	switch {
@@ -892,7 +894,7 @@ func ValidatePolicyAttestationsForAuthority(ctx context.Context, ref name.Refere
 				return nil, fmt.Errorf("creating verifier: %w", err)
 			}
 			checkOpts.SigVerifier = verifier
-			va, err := validAttestations(ctx, ref, checkOpts)
+			va, err := validAttestations(ctx, ref, checkOpts, attestationPolicyOptions)
 			if err != nil {
 				logging.FromContext(ctx).Errorf("error validating attestations: %v", err)
 				return nil, fmt.Errorf("attestation key validation failed for authority %s for %s: %w", name, ref.Name(), err)
@@ -902,7 +904,7 @@ func ValidatePolicyAttestationsForAuthority(ctx context.Context, ref name.Refere
 
 	case authority.Keyless != nil:
 		if authority.Keyless != nil && authority.Keyless.URL != nil {
-			va, err := validAttestations(ctx, ref, checkOpts)
+			va, err := validAttestations(ctx, ref, checkOpts, attestationPolicyOptions)
 			if err != nil {
 				logging.FromContext(ctx).Errorf("failed validAttestationsWithFulcio for authority %s with fulcio for %s: %v", name, ref.Name(), err)
 				return nil, fmt.Errorf("attestation keyless validation failed for authority %s for %s: %w", name, ref.Name(), err)
@@ -910,7 +912,7 @@ func ValidatePolicyAttestationsForAuthority(ctx context.Context, ref name.Refere
 			verifiedAttestations = append(verifiedAttestations, va...)
 		}
 	case authority.RFC3161Timestamp != nil:
-		va, err := validAttestations(ctx, ref, checkOpts)
+		va, err := validAttestations(ctx, ref, checkOpts, attestationPolicyOptions)
 		if err != nil {
 			logging.FromContext(ctx).Errorf("failed validAttestations for authority %s with fulcio for %s: %v", name, ref.Name(), err)
 			return nil, fmt.Errorf("signature TSA validAttestations failed for authority %s for %s: %w", name, ref.Name(), err)
@@ -1149,6 +1151,28 @@ func sourceRemoteOpts(ctx context.Context, authority webhookcip.Authority) []oci
 		opts = append(opts, ociremote.WithTargetRepository(repo))
 	}
 	return opts
+}
+
+// sourceRepository returns the repository configured in the authority's OCI
+// source, if any. Signature and attestation verification both need to use this
+// repository, rather than the image's repository, when a policy remaps them.
+func sourceRepository(ctx context.Context, authority webhookcip.Authority) *name.Repository {
+	return sourceRepositoryFromSources(ctx, authority.Sources)
+}
+
+func sourceRepositoryFromSources(ctx context.Context, sources []v1alpha1.Source) *name.Repository {
+	for _, source := range sources {
+		if source.OCI == "" {
+			continue
+		}
+		repo, err := parseRepository(ctx, source.OCI)
+		if err != nil {
+			// Invalid sources were already rejected by UnmarshalJSON.
+			continue
+		}
+		return &repo
+	}
+	return nil
 }
 
 func (v *Validator) resolvePodSpec(ctx context.Context, ps *corev1.PodSpec, opt k8schain.Options) {

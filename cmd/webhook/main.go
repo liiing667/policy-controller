@@ -220,12 +220,32 @@ var typesCIP = map[schema.GroupVersionKind]resourcesemantics.GenericCRD{
 	v1beta1.SchemeGroupVersion.WithKind("ClusterImagePolicy"): &v1beta1.ClusterImagePolicy{},
 }
 
+// newImagePolicyConfigStore creates the store for the persisted image policies
+// compiled by the reconciler. Every admission controller gets the same
+// ConfigMap contents, so an admission decision cannot depend on which webhook
+// happened to observe an update first.
+func newImagePolicyConfigStore(ctx context.Context, cmw configmap.Watcher) *config.Store {
+	store := config.NewStore(logging.FromContext(ctx).Named("config-store"))
+	if cmw != nil {
+		store.WatchConfigs(cmw)
+	}
+	return store
+}
+
+// newPolicyControllerConfigStore creates the store for the policy-controller
+// level settings (no-match policy, OCI 1.1 discovery, insecure registries).
+func newPolicyControllerConfigStore(ctx context.Context, cmw configmap.Watcher) *policycontrollerconfig.Store {
+	store := policycontrollerconfig.NewStore(logging.FromContext(ctx).Named("config-policy-controller"))
+	if cmw != nil {
+		store.WatchConfigs(cmw)
+	}
+	return store
+}
+
 func NewValidatingAdmissionController(ctx context.Context, cmw configmap.Watcher) *controller.Impl {
 	// Decorate contexts with the current state of the config.
-	store := config.NewStore(logging.FromContext(ctx).Named("config-store"))
-	store.WatchConfigs(cmw)
-	policyControllerConfigStore := policycontrollerconfig.NewStore(logging.FromContext(ctx).Named("config-policy-controller"))
-	policyControllerConfigStore.WatchConfigs(cmw)
+	store := newImagePolicyConfigStore(ctx, cmw)
+	policyControllerConfigStore := newPolicyControllerConfigStore(ctx, cmw)
 
 	logger := logging.FromContext(ctx)
 	woptions := webhook.GetOptions(ctx)
@@ -272,8 +292,7 @@ func NewValidatingAdmissionController(ctx context.Context, cmw configmap.Watcher
 func NewMutatingAdmissionController(ctx context.Context, cmw configmap.Watcher) *controller.Impl {
 	// Decorate contexts with the current state of the config, so tag
 	// resolution honors settings like insecure-registries.
-	policyControllerConfigStore := policycontrollerconfig.NewStore(logging.FromContext(ctx).Named("config-policy-controller"))
-	policyControllerConfigStore.WatchConfigs(cmw)
+	policyControllerConfigStore := newPolicyControllerConfigStore(ctx, cmw)
 
 	kc := kubeclient.Get(ctx)
 	logger := logging.FromContext(ctx)
@@ -313,10 +332,8 @@ func NewMutatingAdmissionController(ctx context.Context, cmw configmap.Watcher) 
 }
 
 func NewPolicyValidatingAdmissionController(ctx context.Context, cmw configmap.Watcher) *controller.Impl {
-	store := config.NewStore(logging.FromContext(ctx).Named("config-store"))
-	store.WatchConfigs(cmw)
-	policyControllerConfigStore := policycontrollerconfig.NewStore(logging.FromContext(ctx).Named("config-policy-controller"))
-	policyControllerConfigStore.WatchConfigs(cmw)
+	store := newImagePolicyConfigStore(ctx, cmw)
+	policyControllerConfigStore := newPolicyControllerConfigStore(ctx, cmw)
 
 	logger := logging.FromContext(ctx)
 
@@ -333,6 +350,7 @@ func NewPolicyValidatingAdmissionController(ctx context.Context, cmw configmap.W
 		"/validating",
 		typesCIP,
 		func(ctx context.Context) context.Context {
+			ctx = store.ToContext(ctx)
 			ctx = policyControllerConfigStore.ToContext(ctx)
 			return ctx
 		},
@@ -340,7 +358,9 @@ func NewPolicyValidatingAdmissionController(ctx context.Context, cmw configmap.W
 	)
 }
 
-func NewPolicyMutatingAdmissionController(ctx context.Context, _ configmap.Watcher) *controller.Impl {
+func NewPolicyMutatingAdmissionController(ctx context.Context, cmw configmap.Watcher) *controller.Impl {
+	policyControllerConfigStore := newPolicyControllerConfigStore(ctx, cmw)
+
 	woptions := webhook.GetOptions(ctx)
 	logger := logging.FromContext(ctx)
 	woptions.ControllerOptions = &controller.ControllerOptions{
@@ -355,6 +375,7 @@ func NewPolicyMutatingAdmissionController(ctx context.Context, _ configmap.Watch
 		"/defaulting",
 		typesCIP,
 		func(ctx context.Context) context.Context {
+			ctx = policyControllerConfigStore.ToContext(ctx)
 			return ctx
 		},
 		true,

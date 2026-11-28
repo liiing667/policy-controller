@@ -18,6 +18,7 @@ package webhook
 import (
 	"context"
 	"crypto"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -28,11 +29,14 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"knative.dev/pkg/logging"
 
+	"github.com/sigstore/cosign/v3/cmd/cosign/cli/options"
 	"github.com/sigstore/cosign/v3/pkg/cosign"
 	"github.com/sigstore/cosign/v3/pkg/oci"
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
 	"github.com/sigstore/cosign/v3/pkg/oci/static"
+	"github.com/sigstore/policy-controller/pkg/apis/policy/v1alpha1"
 	policycontrollerconfig "github.com/sigstore/policy-controller/pkg/config"
+	webhookcip "github.com/sigstore/policy-controller/pkg/webhook/clusterimagepolicy"
 	"github.com/sigstore/sigstore/pkg/signature"
 )
 
@@ -76,10 +80,10 @@ func validSignatures(ctx context.Context, ref name.Reference, checkOpts *cosign.
 	return sigs, err
 }
 
-func validAttestations(ctx context.Context, ref name.Reference, checkOpts *cosign.CheckOpts) ([]oci.Signature, error) {
+func validAttestations(ctx context.Context, ref name.Reference, checkOpts *cosign.CheckOpts, policyOptions ...any) ([]oci.Signature, error) {
 	cfg := policycontrollerconfig.FromContextOrDefaults(ctx)
 	if cfg.EnableOCI11 {
-		if attestations, err := discoverAttestationsOCI11(ctx, ref, checkOpts); err == nil {
+		if attestations, err := discoverAttestationsOCI11(ctx, ref, checkOpts, policyOptions...); err == nil {
 			return attestations, nil
 		}
 	}
@@ -89,13 +93,166 @@ func validAttestations(ctx context.Context, ref name.Reference, checkOpts *cosig
 	return attestations, err
 }
 
-func discoverAttestationsOCI11(ctx context.Context, ref name.Reference, checkOpts *cosign.CheckOpts) ([]oci.Signature, error) {
+// attestationPolicy captures the parts of an authority that determine where
+// its attestations live and which attestations are relevant to it. OCI 1.1
+// referrer discovery happens before the authority's predicate policies are
+// evaluated, so discovery has to be told about them explicitly.
+type attestationPolicy struct {
+	repository     *name.Repository
+	predicateTypes map[string]struct{}
+}
+
+func newAttestationPolicy(ctx context.Context, authority webhookcip.Authority) attestationPolicy {
+	ret := attestationPolicy{
+		repository:     sourceRepository(ctx, authority),
+		predicateTypes: predicateTypes(authority.Attestations),
+	}
+	return ret
+}
+
+func (p *attestationPolicy) addRepository(repository *name.Repository) {
+	if repository != nil && repository.Name() != "" {
+		p.repository = repository
+	}
+}
+
+func (p *attestationPolicy) addPredicateTypes(types ...string) {
+	for _, predicateType := range types {
+		if predicateType == "" {
+			continue
+		}
+		if p.predicateTypes == nil {
+			p.predicateTypes = map[string]struct{}{}
+		}
+		p.predicateTypes[canonicalPredicateType(predicateType)] = struct{}{}
+	}
+}
+
+func (p *attestationPolicy) addAttestationPolicies(attestations []webhookcip.AttestationPolicy) {
+	for _, attestation := range attestations {
+		p.addPredicateTypes(attestation.PredicateType)
+	}
+}
+
+func (p *attestationPolicy) addV1Alpha1Attestations(attestations []v1alpha1.Attestation) {
+	for _, attestation := range attestations {
+		p.addPredicateTypes(attestation.PredicateType)
+	}
+}
+
+func (p attestationPolicy) matchesPredicateType(predicateType string) bool {
+	if len(p.predicateTypes) == 0 {
+		return true
+	}
+	_, ok := p.predicateTypes[canonicalPredicateType(predicateType)]
+	return ok
+}
+
+func canonicalPredicateType(predicateType string) string {
+	if canonical, ok := options.PredicateTypeMap[predicateType]; ok {
+		return canonical
+	}
+	return predicateType
+}
+
+func predicateTypes(attestations []webhookcip.AttestationPolicy) map[string]struct{} {
+	var ret map[string]struct{}
+	for _, attestation := range attestations {
+		if attestation.PredicateType == "" {
+			continue
+		}
+		if ret == nil {
+			ret = map[string]struct{}{}
+		}
+		ret[canonicalPredicateType(attestation.PredicateType)] = struct{}{}
+	}
+	return ret
+}
+
+// attestationPolicyFromArgs interprets the optional policy inputs accepted by
+// validAttestations/discoverAttestationsOCI11. Keeping this variadic preserves
+// the existing callers (and the direct-discovery tests), while letting the
+// authority-aware path carry the persisted source and predicate configuration
+// into discovery.
+func attestationPolicyFromArgs(ctx context.Context, args ...any) attestationPolicy {
+	var ret attestationPolicy
+	for _, arg := range args {
+		switch value := arg.(type) {
+		case attestationPolicy:
+			if value.repository != nil {
+				ret.addRepository(value.repository)
+			}
+			for predicateType := range value.predicateTypes {
+				ret.addPredicateTypes(predicateType)
+			}
+		case *attestationPolicy:
+			if value != nil {
+				if value.repository != nil {
+					ret.addRepository(value.repository)
+				}
+				for predicateType := range value.predicateTypes {
+					ret.addPredicateTypes(predicateType)
+				}
+			}
+		case webhookcip.Authority:
+			ret.addRepository(sourceRepository(ctx, value))
+			ret.addAttestationPolicies(value.Attestations)
+		case *webhookcip.Authority:
+			if value != nil {
+				ret.addRepository(sourceRepository(ctx, *value))
+				ret.addAttestationPolicies(value.Attestations)
+			}
+		case []v1alpha1.Source:
+			ret.addRepository(sourceRepositoryFromSources(ctx, value))
+		case v1alpha1.Source:
+			ret.addRepository(sourceRepositoryFromSources(ctx, []v1alpha1.Source{value}))
+		case []webhookcip.AttestationPolicy:
+			ret.addAttestationPolicies(value)
+		case webhookcip.AttestationPolicy:
+			ret.addAttestationPolicies([]webhookcip.AttestationPolicy{value})
+		case []v1alpha1.Attestation:
+			ret.addV1Alpha1Attestations(value)
+		case v1alpha1.Attestation:
+			ret.addV1Alpha1Attestations([]v1alpha1.Attestation{value})
+		case name.Repository:
+			repository := value
+			ret.addRepository(&repository)
+		case *name.Repository:
+			ret.addRepository(value)
+		case name.Digest:
+			repository := value.Repository
+			ret.addRepository(&repository)
+		case []string:
+			ret.addPredicateTypes(value...)
+		case string:
+			ret.addPredicateTypes(value)
+		case map[string]struct{}:
+			for predicateType := range value {
+				ret.addPredicateTypes(predicateType)
+			}
+		}
+	}
+	return ret
+}
+
+func discoverAttestationsOCI11(ctx context.Context, ref name.Reference, checkOpts *cosign.CheckOpts, policyOptions ...any) ([]oci.Signature, error) {
 	digest, err := ociremoteResolveDigest(ref, checkOpts.RegistryClientOpts...)
 	if err != nil {
 		return nil, err
 	}
 
-	indexManifest, err := ociremoteReferrers(digest, "", checkOpts.RegistryClientOpts...)
+	attestationPolicyOptions := attestationPolicyFromArgs(ctx, policyOptions...)
+	// The referrers API is rooted at a repository. Use the repository from the
+	// authority's source (when configured) so a policy that remaps signatures
+	// and attestations to another repository does not accidentally discover
+	// referrers from the image repository instead.
+	repository := digest.Repository
+	if attestationPolicyOptions.repository != nil {
+		repository = *attestationPolicyOptions.repository
+	}
+	referrersDigest := repository.Digest(digest.DigestStr())
+
+	indexManifest, err := ociremoteReferrers(referrersDigest, "", checkOpts.RegistryClientOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +260,7 @@ func discoverAttestationsOCI11(ctx context.Context, ref name.Reference, checkOpt
 	var allSigs []oci.Signature
 	for _, manifest := range indexManifest.Manifests {
 		if strings.Contains(manifest.ArtifactType, "in-toto") {
-			sigs, err := testProcessAttestationArtifact(manifest, digest.Repository, checkOpts.RegistryClientOpts)
+			sigs, err := testProcessAttestationArtifact(manifest, repository, checkOpts.RegistryClientOpts)
 			if err != nil {
 				logging.FromContext(ctx).Debugf("Failed to process attestation artifact: %v", err)
 				continue
@@ -115,7 +272,65 @@ func discoverAttestationsOCI11(ctx context.Context, ref name.Reference, checkOpt
 	if len(allSigs) == 0 {
 		return nil, fmt.Errorf("no attestations found")
 	}
+
+	// Referrers include every in-toto artifact attached to the image. Only
+	// retain the ones whose predicate type is requested by this authority, so
+	// unrelated referrers cannot satisfy (or suppress the legacy fallback for)
+	// the policy currently being evaluated.
+	if len(attestationPolicyOptions.predicateTypes) > 0 {
+		filtered := make([]oci.Signature, 0, len(allSigs))
+		for _, sig := range allSigs {
+			predicateType, err := signaturePredicateType(sig)
+			if err != nil {
+				// Be permissive for payloads we cannot classify. The
+				// authority-level predicate evaluation below will still
+				// reject them if they do not match.
+				filtered = append(filtered, sig)
+				continue
+			}
+			if attestationPolicyOptions.matchesPredicateType(predicateType) {
+				filtered = append(filtered, sig)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, fmt.Errorf("no attestations found matching predicate types")
+		}
+		allSigs = filtered
+	}
+
 	return allSigs, nil
+}
+
+func signaturePredicateType(sig oci.Signature) (string, error) {
+	payload, err := sig.Payload()
+	if err != nil {
+		return "", err
+	}
+
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	decoded := payload
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return "", err
+	}
+	if envelope.Payload != "" {
+		decoded, err = base64.StdEncoding.DecodeString(envelope.Payload)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	var statement struct {
+		PredicateType string `json:"predicateType"`
+	}
+	if err := json.Unmarshal(decoded, &statement); err != nil {
+		return "", err
+	}
+	if statement.PredicateType == "" {
+		return "", fmt.Errorf("attestation statement has no predicate type")
+	}
+	return statement.PredicateType, nil
 }
 
 func processAttestationArtifact(result v1.Descriptor, repository name.Repository, registryOpts []ociremote.Option) ([]oci.Signature, error) {
