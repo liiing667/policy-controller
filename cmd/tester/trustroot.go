@@ -33,14 +33,22 @@ func GetKeysFromTrustRoot(ctx context.Context, tr *v1alpha1.TrustRoot) (*config.
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize TUF client from remote: %w", err)
 		}
-		return trustroot.GetSigstoreKeysFromTuf(ctx, client, "")
+		trustedRootTarget := tr.Spec.Remote.TrustedRootTarget
+		if trustedRootTarget == "" {
+			trustedRootTarget = "trusted_root.json"
+		}
+		return trustroot.GetSigstoreKeysFromTuf(ctx, client, trustedRootTarget)
 	case tr.Spec.Repository != nil:
 		client, err := tuf.ClientFromSerializedMirror(context.Background(), tr.Spec.Repository.MirrorFS, tr.Spec.Repository.Root, tr.Spec.Repository.Targets, v1alpha1.DefaultTUFRepoPrefix)
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize TUF client from remote: %w", err)
 		}
 
-		return trustroot.GetSigstoreKeysFromTuf(ctx, client, "")
+		trustedRootTarget := tr.Spec.Repository.TrustedRootTarget
+		if trustedRootTarget == "" {
+			trustedRootTarget = "trusted_root.json"
+		}
+		return trustroot.GetSigstoreKeysFromTuf(ctx, client, trustedRootTarget)
 	case tr.Spec.SigstoreKeys != nil:
 		return config.ConvertSigstoreKeys(context.Background(), tr.Spec.SigstoreKeys)
 	}

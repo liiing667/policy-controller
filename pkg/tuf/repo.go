@@ -276,6 +276,27 @@ type TUFClient struct {
 	fetcher     fetcher.Fetcher
 }
 
+// IsTargetNotFound reports whether err means that a target is not present in
+// the repository. It intentionally distinguishes a missing target from other
+// failures such as network errors or a target whose hashes do not match: those
+// must not silently fall back to a different target or credential set.
+func IsTargetNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	var httpErr *metadata.ErrDownloadHTTP
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		return true
+	}
+	// sigstore-go wraps go-tuf's target lookup errors, which do not expose a
+	// stable typed "not found" error. Keep this as the final compatibility
+	// check, after all structured errors above.
+	return strings.Contains(err.Error(), "not found")
+}
+
 // GetTarget downloads a target by name, correctly traversing TUF delegations.
 func (c *TUFClient) GetTarget(target string) ([]byte, error) {
 	return c.client.GetTarget(target)
@@ -377,40 +398,66 @@ func newRawUpdater(metadataURL string, rootJSON []byte, targetsURL string, f fet
 var (
 	mu          sync.RWMutex
 	timestamp   time.Time
+	cacheKey    string
 	trustedRoot *root.TrustedRoot
 )
+
+// trustedRootCacheKey identifies the TUF root that populates the process-wide
+// trusted-root cache. Without this, an in-process change of TUF_ROOT (for
+// example when tests or a supervisor reinitialize admission with a different
+// repository) would keep serving trust material loaded from the old root.
+func trustedRootCacheKey() string {
+	return strings.Join([]string{
+		os.Getenv("TUF_ROOT"),
+		os.Getenv("SIGSTORE_NO_CACHE"),
+	}, "\x00")
+}
 
 // GetTrustedRoot returns the trusted root for the TUF repository.
 func GetTrustedRoot(ctx context.Context) (*root.TrustedRoot, error) {
 	resyncPeriodDuration := FromContextOrDefaults(ctx)
 	now := time.Now().UTC()
+	key := trustedRootCacheKey()
 	// check if timestamp has never been set or if the current time
 	// is after the current timestamp value plus the included resync duration
-	if timestamp.IsZero() || now.After(timestamp.Add(resyncPeriodDuration)) {
-		mu.Lock()
-		defer mu.Unlock()
+	mu.RLock()
+	cached := trustedRoot
+	cachedTimestamp := timestamp
+	cachedKey := cacheKey
+	mu.RUnlock()
+	if cached != nil && cachedKey == key && !cachedTimestamp.IsZero() && !now.After(cachedTimestamp.Add(resyncPeriodDuration)) {
+		return cached, nil
+	}
 
-		tufClient, err := tuf.NewFromEnv(context.Background())
-		if err != nil {
-			return nil, fmt.Errorf("initializing tuf: %w", err)
-		}
-		// TODO: add support for custom trusted root path
-		targetBytes, err := tufClient.GetTarget("trusted_root.json")
-		if err != nil {
-			return nil, fmt.Errorf("error getting targets: %w", err)
-		}
-		trustedRoot, err = root.NewTrustedRootFromJSON(targetBytes)
-		if err != nil {
-			return nil, fmt.Errorf("error creating trusted root: %w", err)
-		}
+	mu.Lock()
+	defer mu.Unlock()
 
-		timestamp = now
-
+	// Another goroutine may have refreshed the cache while we were waiting for
+	// the write lock, so check again using the same cache identity.
+	if trustedRoot != nil && cacheKey == key && !timestamp.IsZero() && !now.After(timestamp.Add(resyncPeriodDuration)) {
 		return trustedRoot, nil
 	}
 
-	mu.RLock()
-	defer mu.RUnlock()
+	tufClient, err := tuf.NewFromEnv(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("initializing tuf: %w", err)
+	}
+	// TODO: add support for custom trusted root path
+	targetBytes, err := tufClient.GetTarget("trusted_root.json")
+	if err != nil {
+		return nil, fmt.Errorf("error getting targets: %w", err)
+	}
+	newTrustedRoot, err := root.NewTrustedRootFromJSON(targetBytes)
+	if err != nil {
+		return nil, fmt.Errorf("error creating trusted root: %w", err)
+	}
+
+	// Only publish the new cache entry after the target has been fetched and
+	// parsed successfully. A failed refresh must not erase previously valid
+	// trust material.
+	trustedRoot = newTrustedRoot
+	timestamp = now
+	cacheKey = key
 
 	return trustedRoot, nil
 }

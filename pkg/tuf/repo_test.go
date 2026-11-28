@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -164,6 +165,46 @@ func TestFsFetcherMaxLength(t *testing.T) {
 	var lenErr *metadata.ErrDownloadLengthMismatch
 	if !errors.As(err, &lenErr) {
 		t.Errorf("expected ErrDownloadLengthMismatch, got: %v", err)
+	}
+}
+
+func TestIsTargetNotFound(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{{
+		name: "nil",
+	}, {
+		name: "missing file",
+		err:  os.ErrNotExist,
+		want: true,
+	}, {
+		name: "download 404",
+		err:  &metadata.ErrDownloadHTTP{StatusCode: http.StatusNotFound},
+		want: true,
+	}, {
+		name: "wrapped download 404",
+		err:  fmt.Errorf("fetching target: %w", &metadata.ErrDownloadHTTP{StatusCode: http.StatusNotFound}),
+		want: true,
+	}, {
+		name: "target lookup error",
+		err:  errors.New("target trusted_root.json not found"),
+		want: true,
+	}, {
+		name: "network error",
+		err:  errors.New("dial tcp: connection refused"),
+	}, {
+		name: "hash mismatch",
+		err:  errors.New("target hash mismatch"),
+	}}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsTargetNotFound(tc.err); got != tc.want {
+				t.Errorf("IsTargetNotFound(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 

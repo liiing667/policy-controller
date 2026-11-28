@@ -408,7 +408,9 @@ func setNoMatchingPoliciesError(ctx context.Context, image, field string, index 
 	noMatchingPolicyError := apis.ErrGeneric("no matching policies", "image").ViaFieldIndex(field, index)
 	noMatchingPolicyError.Details = image
 	if pcConfig == nil {
-		// This should not happen, but handle it as fail close
+		// This should not happen, but handle it as fail close. Make sure the
+		// rejected image is still visible to operators in that case.
+		logging.FromContext(ctx).Errorf("no matching policies for image %s", image)
 		return noMatchingPolicyError
 	}
 	switch pcConfig.NoMatchPolicy {
@@ -422,7 +424,9 @@ func setNoMatchingPoliciesError(ctx context.Context, image, field string, index 
 		logging.FromContext(ctx).Warnf("no matching policies for image %s", image)
 		return noMatchingPolicyError.At(apis.WarningLevel)
 	default:
-		// Fail closed.
+		// Fail closed, and log the image just like an explicit deny so that a
+		// bad configuration does not hide which image was rejected.
+		logging.FromContext(ctx).Errorf("no matching policies for image %s", image)
 		return noMatchingPolicyError
 	}
 }

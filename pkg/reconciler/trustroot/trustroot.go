@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/sigstore/cosign/v3/pkg/cosign"
 	"github.com/sigstore/policy-controller/pkg/apis/config"
@@ -245,6 +244,10 @@ type sigstoreCustomMetadata struct {
 func GetSigstoreKeysFromTuf(ctx context.Context, tufClient *tuf.TUFClient, trustedRootTarget string) (*config.SigstoreKeys, error) {
 	ret := &config.SigstoreKeys{}
 
+	if trustedRootTarget == "" {
+		trustedRootTarget = "trusted_root.json"
+	}
+
 	// Try to get the trusted root target using GetTarget, which correctly
 	// traverses TUF delegations (unlike GetTopLevelTargets).
 	data, err := tufClient.GetTarget(trustedRootTarget)
@@ -256,7 +259,7 @@ func GetSigstoreKeysFromTuf(ctx context.Context, tufClient *tuf.TUFClient, trust
 	}
 	// Only fall back to legacy path if the target was not found.
 	// Other errors (network, hash mismatch, etc.) should be propagated.
-	if !strings.Contains(err.Error(), "not found") {
+	if !tuf.IsTargetNotFound(err) {
 		return nil, fmt.Errorf("fetching %s: %w", trustedRootTarget, err)
 	}
 
