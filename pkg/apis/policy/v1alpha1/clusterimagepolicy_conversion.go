@@ -30,7 +30,13 @@ var _ apis.Convertible = (*ClusterImagePolicy)(nil)
 func (c *ClusterImagePolicy) ConvertTo(ctx context.Context, obj apis.Convertible) error {
 	switch sink := obj.(type) {
 	case *v1beta1.ClusterImagePolicy:
-		sink.ObjectMeta = c.ObjectMeta
+		// DeepCopy the ObjectMeta so the converted resource keeps its own
+		// independent copy of the identity (name, UID, resourceVersion) and
+		// the reference-typed metadata (labels, annotations, ...). A shallow
+		// copy would alias the underlying maps/slices and let mutations on
+		// one version leak into the other, making the persisted resource and
+		// its identity non-comparable across the conversion round-trip.
+		sink.ObjectMeta = c.ObjectMeta.DeepCopy()
 		sink.Status.Status = c.Status.DeepCopy().Status
 		return c.Spec.ConvertTo(ctx, &sink.Spec)
 	default:
@@ -42,7 +48,13 @@ func (c *ClusterImagePolicy) ConvertTo(ctx context.Context, obj apis.Convertible
 func (c *ClusterImagePolicy) ConvertFrom(ctx context.Context, obj apis.Convertible) error {
 	switch source := obj.(type) {
 	case *v1beta1.ClusterImagePolicy:
-		c.ObjectMeta = source.ObjectMeta
+		// DeepCopy the ObjectMeta so the converted resource keeps its own
+		// independent copy of the identity (name, UID, resourceVersion) and
+		// the reference-typed metadata (labels, annotations, ...). A shallow
+		// copy would alias the underlying maps/slices and let mutations on
+		// one version leak into the other, making the persisted resource and
+		// its identity non-comparable across the conversion round-trip.
+		c.ObjectMeta = source.ObjectMeta.DeepCopy()
 		c.Status.Status = source.Status.DeepCopy().Status
 		return c.Spec.ConvertFrom(ctx, &source.Spec)
 	default:
