@@ -109,7 +109,7 @@ type Remote struct {
 	Targets string `json:"targets,omitempty"`
 
 	// TrustedRootTarget is the name of the target containing the JSON trusted
-	// root. If not specified, `trusted_root.json` is used.
+	// root. If not specified, tuf.DefaultTrustedRootTarget is used.
 	// +optional
 	TrustedRootTarget string `json:"trustedRootTarget,omitempty"`
 }
@@ -133,7 +133,7 @@ type Repository struct {
 	Targets string `json:"targets,omitempty"`
 
 	// TrustedRootTarget is the name of the target containing the JSON trusted
-	// root. If not specified, `trusted_root.json` is used.
+	// root. If not specified, tuf.DefaultTrustedRootTarget is used.
 	// +optional
 	TrustedRootTarget string `json:"trustedRootTarget,omitempty"`
 }

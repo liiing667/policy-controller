@@ -50,6 +50,11 @@ spec:
           # TUF roots.
           #"--tuf-mirror", "http://tuf.tuf-system.svc",
           #"--tuf-root", "/var/run/tuf/root.json",
+          # Uncomment when the repository publishes the JSON trusted root
+          # under a non-default target name. This must match the
+          # trustedRootTarget of any TrustRoot resources using the same
+          # repository so the webhook and reconciler use the same root.
+          #"--tuf-trusted-root-target", "custom_trusted_root.json",
           # Uncomment to customize ClusterImagePolicy resync period
           # "--policy-resync-period", "10h",
         ]

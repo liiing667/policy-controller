@@ -24,10 +24,36 @@ import (
 
 type trustrootResyncPeriodKey struct{}
 
+type trustedRootTargetKey struct{}
+
+// DefaultTrustedRootTarget is the TUF target name that holds the JSON
+// trusted root when no explicit target name is configured. Both the
+// TrustRoot reconciler (which persists trust roots into a ConfigMap) and the
+// webhook's runtime TUF consumer default to this target so they always read
+// the same trusted root from a repository.
+const DefaultTrustedRootTarget = "trusted_root.json"
+
 // ToContext returns a context that includes a key trustrootResyncPeriod
 // set to the included duration
 func ToContext(ctx context.Context, duration time.Duration) context.Context {
 	return context.WithValue(ctx, trustrootResyncPeriodKey{}, duration)
+}
+
+// WithTrustedRootTarget returns a context that carries the name of the TUF
+// target containing the JSON trusted root. This lets the runtime TUF consumer
+// use the same target as a TrustRoot resource configured with a non-default
+// trustedRootTarget.
+func WithTrustedRootTarget(ctx context.Context, target string) context.Context {
+	return context.WithValue(ctx, trustedRootTargetKey{}, target)
+}
+
+// TrustedRootTargetFromContext returns the trusted root target name carried
+// on the context, or DefaultTrustedRootTarget when none was set.
+func TrustedRootTargetFromContext(ctx context.Context) string {
+	if target, ok := ctx.Value(trustedRootTargetKey{}).(string); ok && target != "" {
+		return target
+	}
+	return DefaultTrustedRootTarget
 }
 
 // FromContextOrDefaults returns a stored trustrootResyncPeriod if attached.

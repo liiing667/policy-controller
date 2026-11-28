@@ -74,6 +74,11 @@ var (
 
 	tufMirror = flag.String("tuf-mirror", tuf.DefaultRemoteRoot, "Alternate TUF mirror. If left blank, public sigstore one is used")
 	tufRoot   = flag.String("tuf-root", "", "Alternate TUF root.json. If left blank, public sigstore one is used")
+	// tufTrustedRootTarget is the name of the TUF target containing the JSON
+	// trusted root. This must match the trustedRootTarget configured on any
+	// TrustRoot resources backed by the same repository so that the runtime
+	// TUF consumer and the reconciler read the same trusted root.
+	tufTrustedRootTarget = flag.String("tuf-trusted-root-target", pctuf.DefaultTrustedRootTarget, "Name of the TUF target containing the JSON trusted root. Must match the trustedRootTarget of TrustRoot resources using the same repository.")
 
 	// Do not initialize TUF at all.
 	// https://github.com/sigstore/policy-controller/issues/354
@@ -138,6 +143,9 @@ func main() {
 	// Set the policy and trust root resync periods
 	ctx = clusterimagepolicy.ToContext(ctx, *policyResyncPeriod)
 	ctx = pctuf.ToContext(ctx, *trustrootResyncPeriod)
+	// Make the runtime TUF consumer read the same trusted root target the
+	// TrustRoot reconciler uses for this repository.
+	ctx = pctuf.WithTrustedRootTarget(ctx, *tufTrustedRootTarget)
 
 	// This must match the set of resources we configure in
 	// cmd/webhook/main.go in the "types" map.

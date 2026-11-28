@@ -394,10 +394,10 @@ func GetTrustedRoot(ctx context.Context) (*root.TrustedRoot, error) {
 		if err != nil {
 			return nil, fmt.Errorf("initializing tuf: %w", err)
 		}
-		// TODO: add support for custom trusted root path
-		targetBytes, err := tufClient.GetTarget("trusted_root.json")
+		trustedRootTarget := TrustedRootTargetFromContext(ctx)
+		targetBytes, err := tufClient.GetTarget(trustedRootTarget)
 		if err != nil {
-			return nil, fmt.Errorf("error getting targets: %w", err)
+			return nil, fmt.Errorf("error getting target %s: %w", trustedRootTarget, err)
 		}
 		trustedRoot, err = root.NewTrustedRootFromJSON(targetBytes)
 		if err != nil {

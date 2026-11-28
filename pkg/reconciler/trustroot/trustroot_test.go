@@ -52,6 +52,7 @@ import (
 	. "github.com/sigstore/policy-controller/pkg/reconciler/testing/v1alpha1"
 	"github.com/sigstore/policy-controller/pkg/reconciler/trustroot/resources"
 	"github.com/sigstore/policy-controller/pkg/reconciler/trustroot/testdata"
+	pctuf "github.com/sigstore/policy-controller/pkg/tuf"
 	. "knative.dev/pkg/reconciler/testing"
 	_ "knative.dev/pkg/system/testing"
 )
@@ -451,6 +452,30 @@ func TestReconcile(t *testing.T) {
 		logger,
 		nil, // Only meaningful for CIP reconciler, but reuse the same factory.
 	))
+}
+
+// TestGetSigstoreKeysFromTufDefaultTarget verifies that an empty trusted root
+// target name (as the tester passes today) still resolves to the shared
+// default target so all consumers read the same trusted root.
+func TestGetSigstoreKeysFromTufDefaultTarget(t *testing.T) {
+	trustedRoot := testdata.Get("marshalledEntry.json")
+	repository, rootJSON := tuftest.NewRepo(t, []tuftest.Target{
+		{Name: pctuf.DefaultTrustedRootTarget, Bytes: trustedRoot},
+	})
+
+	ctx := context.Background()
+	tufClient, err := pctuf.ClientFromSerializedMirror(ctx, repository, rootJSON, "targets", v1alpha1.DefaultTUFRepoPrefix)
+	if err != nil {
+		t.Fatalf("Failed to create TUF client: %v", err)
+	}
+
+	keys, err := GetSigstoreKeysFromTuf(ctx, tufClient, "")
+	if err != nil {
+		t.Fatalf("GetSigstoreKeysFromTuf with empty target failed: %v", err)
+	}
+	if len(keys.CertificateAuthorities) == 0 {
+		t.Error("expected certificate authorities parsed from the default trusted root target")
+	}
 }
 
 func makeConfigMapWithSigstoreKeys() *corev1.ConfigMap {

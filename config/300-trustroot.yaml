@@ -55,7 +55,7 @@ spec:
                       description: Targets is where the targets live off of the root of the Remote If not specified 'targets' is defaulted.
                       type: string
                     trustedRootTarget:
-                      description: TrustedRootTarget is the name of the target containing the JSON trusted root. If not specified, `trusted_root.json` is used.
+                      description: TrustedRootTarget is the name of the target containing the JSON trusted root. If not specified, tuf.DefaultTrustedRootTarget is used.
                       type: string
                 repository:
                   description: Repository contains the serialized TUF remote repository.
@@ -71,7 +71,7 @@ spec:
                       description: Targets is where the targets live off of the root of the Repository above. If not specified 'targets' is defaulted.
                       type: string
                     trustedRootTarget:
-                      description: TrustedRootTarget is the name of the target containing the JSON trusted root. If not specified, `trusted_root.json` is used.
+                      description: TrustedRootTarget is the name of the target containing the JSON trusted root. If not specified, tuf.DefaultTrustedRootTarget is used.
                       type: string
                 sigstoreKeys:
                   description: SigstoreKeys contains the serialized keys.

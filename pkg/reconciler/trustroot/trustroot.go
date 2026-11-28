@@ -177,12 +177,7 @@ func (r *Reconciler) getSigstoreKeysFromMirrorFS(ctx context.Context, repository
 		return nil, fmt.Errorf("failed to construct TUF client from mirror: %w", err)
 	}
 
-	trustedRootTarget := "trusted_root.json"
-	if repository.TrustedRootTarget != "" {
-		trustedRootTarget = repository.TrustedRootTarget
-	}
-
-	return GetSigstoreKeysFromTuf(ctx, tufClient, trustedRootTarget)
+	return GetSigstoreKeysFromTuf(ctx, tufClient, trustedRootTargetOrDefault(repository.TrustedRootTarget))
 }
 
 func (r *Reconciler) getSigstoreKeysFromRemote(ctx context.Context, remote *v1alpha1.Remote) (*config.SigstoreKeys, error) {
@@ -191,12 +186,17 @@ func (r *Reconciler) getSigstoreKeysFromRemote(ctx context.Context, remote *v1al
 		return nil, fmt.Errorf("failed to construct TUF client from remote: %w", err)
 	}
 
-	trustedRootTarget := "trusted_root.json"
-	if remote.TrustedRootTarget != "" {
-		trustedRootTarget = remote.TrustedRootTarget
-	}
+	return GetSigstoreKeysFromTuf(ctx, tufClient, trustedRootTargetOrDefault(remote.TrustedRootTarget))
+}
 
-	return GetSigstoreKeysFromTuf(ctx, tufClient, trustedRootTarget)
+// trustedRootTargetOrDefault returns the configured trusted root target name,
+// falling back to the shared default so every consumer reads the same TUF
+// target when none is specified on the TrustRoot resource.
+func trustedRootTargetOrDefault(trustedRootTarget string) string {
+	if trustedRootTarget != "" {
+		return trustedRootTarget
+	}
+	return tuf.DefaultTrustedRootTarget
 }
 
 // remoteTrustRootEntry removes a TrustRoot entry from a CM. If no entry exists, it's a nop.
@@ -244,6 +244,10 @@ type sigstoreCustomMetadata struct {
 // is currently not.
 func GetSigstoreKeysFromTuf(ctx context.Context, tufClient *tuf.TUFClient, trustedRootTarget string) (*config.SigstoreKeys, error) {
 	ret := &config.SigstoreKeys{}
+
+	// Default to the same target the rest of the system uses when callers
+	// (e.g. the tester) do not specify one.
+	trustedRootTarget = trustedRootTargetOrDefault(trustedRootTarget)
 
 	// Try to get the trusted root target using GetTarget, which correctly
 	// traverses TUF delegations (unlike GetTopLevelTargets).

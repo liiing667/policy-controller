@@ -40,3 +40,26 @@ func TestContextDuration(t *testing.T) {
 		t.Fatal("Expected the context to store the value and be retrievable")
 	}
 }
+
+func TestTrustedRootTargetFromContext(t *testing.T) {
+	ctx, _ := rtesting.SetupFakeContext(t)
+
+	// No override: fall back to the shared default target.
+	if got, want := TrustedRootTargetFromContext(ctx), DefaultTrustedRootTarget; got != want {
+		t.Fatalf("expected default target %q, got %q", want, got)
+	}
+
+	// An empty override must not clobber the default.
+	ctx = WithTrustedRootTarget(ctx, "")
+	if got, want := TrustedRootTargetFromContext(ctx), DefaultTrustedRootTarget; got != want {
+		t.Fatalf("expected default target %q for empty override, got %q", want, got)
+	}
+
+	// A custom target is carried on the context so the runtime consumer reads
+	// the same trusted root as the TrustRoot reconciler.
+	const custom = "custom_trusted_root.json"
+	ctx = WithTrustedRootTarget(ctx, custom)
+	if got := TrustedRootTargetFromContext(ctx); got != custom {
+		t.Fatalf("expected custom target %q, got %q", custom, got)
+	}
+}
