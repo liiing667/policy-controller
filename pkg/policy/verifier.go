@@ -113,6 +113,10 @@ func gather(ctx context.Context, v Verification, ww WarningWriter) (*config.Imag
 				ww("roundtripping policy %v", err)
 				continue
 			}
+			if err := compiled.Validate(); err != nil {
+				ww("invalid policy %q: %v", cip.Name, err)
+				continue
+			}
 			ipc.Policies[cip.Name] = compiled
 		}
 	}

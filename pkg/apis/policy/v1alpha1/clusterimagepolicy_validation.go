@@ -252,6 +252,23 @@ func (a *Attestation) Validate(ctx context.Context) *apis.FieldError {
 			errs = errs.Also(apis.ErrInvalidValue(a.PredicateType, "predicateType", "deprecated value, please use RFC 3986 conformant values").At(apis.WarningLevel))
 		}
 	}
+	// An attestation policy can never request repository or resource
+	// configuration, even if this validation is accidentally invoked from a
+	// context that was marked as being inside spec for the CIP level policy.
+	if a.Policy != nil && apis.IsInSpec(ctx) {
+		if a.Policy.FetchConfigFile != nil {
+			errs = errs.Also(apis.ErrDisallowedFields("policy.fetchConfigFile"))
+		}
+		if a.Policy.IncludeSpec != nil {
+			errs = errs.Also(apis.ErrDisallowedFields("policy.includeSpec"))
+		}
+		if a.Policy.IncludeObjectMeta != nil {
+			errs = errs.Also(apis.ErrDisallowedFields("policy.includeObjectMeta"))
+		}
+		if a.Policy.IncludeTypeMeta != nil {
+			errs = errs.Also(apis.ErrDisallowedFields("policy.includeTypeMeta"))
+		}
+	}
 	errs = errs.Also(a.Policy.Validate(ctx).ViaField("policy"))
 	return errs
 }

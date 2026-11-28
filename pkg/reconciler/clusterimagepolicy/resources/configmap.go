@@ -86,6 +86,9 @@ func CreateRemovePatch(ns, name string, cm *corev1.ConfigMap, cipName string) ([
 }
 
 func marshal(spec *webhookcip.ClusterImagePolicy) (string, error) {
+	if err := spec.Validate(); err != nil {
+		return "", fmt.Errorf("refusing to persist invalid policy: %w", err)
+	}
 	bytes, err := json.Marshal(spec)
 	if err != nil {
 		return "", err

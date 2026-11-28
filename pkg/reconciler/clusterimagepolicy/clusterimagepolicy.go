@@ -38,6 +38,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 
+	"knative.dev/pkg/apis"
 	"knative.dev/pkg/logging"
 	"knative.dev/pkg/reconciler"
 	"knative.dev/pkg/system"
@@ -88,9 +89,18 @@ func (r *Reconciler) ReconcileKind(ctx context.Context, cip *v1alpha1.ClusterIma
 		// sure that it's surfaced.
 		return cipErr
 	}
-	cip.Status.MarkInlinePoliciesOk()
 
 	webhookCIP := webhookcip.ConvertClusterImagePolicyV1alpha1ToWebhook(cipCopy)
+	// Revalidate the inlined representation that the admission webhook will
+	// consume. Policies that were admitted by an older controller may carry
+	// fields that are no longer valid (or that were never meant to be combined)
+	// and must not be written to the shared policy ConfigMap.
+	if err := webhookCIP.Validate(); err != nil {
+		r.handleCIPError(ctx, cip.Name)
+		cip.Status.MarkInlinePoliciesFailed(err.Error())
+		return err
+	}
+	cip.Status.MarkInlinePoliciesOk()
 
 	// See if the CM holding configs exists
 	existing, err := r.configmaplister.ConfigMaps(system.Namespace()).Get(config.ImagePoliciesConfigName)
@@ -266,6 +276,10 @@ func (r *Reconciler) inlineAndTrackSecret(ctx context.Context, cip *v1alpha1.Clu
 func (r *Reconciler) inlinePolicies(ctx context.Context, cip *v1alpha1.ClusterImagePolicy) error {
 	for _, authority := range cip.Spec.Authorities {
 		for _, att := range authority.Attestations {
+			if err := validatePolicySources(att.Policy, false); err != nil {
+				logging.FromContext(ctx).Errorf("Invalid policy for attestation %q: %v", att.Name, err)
+				return err
+			}
 			if att.Policy != nil && att.Policy.ConfigMapRef != nil {
 				err := r.inlineAndTrackConfigMap(ctx, cip, att.Policy)
 				if err != nil {
@@ -280,26 +294,115 @@ func (r *Reconciler) inlinePolicies(ctx context.Context, cip *v1alpha1.ClusterIm
 					return err
 				}
 			}
+			if err := validateInlinedPolicy(att.Policy); err != nil {
+				logging.FromContext(ctx).Errorf("Invalid policy for attestation %q: %v", att.Name, err)
+				return err
+			}
 		}
 	}
-	if cip.Spec.Policy != nil && cip.Spec.Policy.ConfigMapRef != nil {
-		err := r.inlineAndTrackConfigMap(ctx, cip, cip.Spec.Policy)
-		if err != nil {
-			logging.FromContext(ctx).Errorf("Failed to read configmap %q: %v", cip.Spec.Policy.ConfigMapRef.Name, err)
+	if cip.Spec.Policy != nil {
+		if err := validatePolicySources(cip.Spec.Policy, true); err != nil {
+			logging.FromContext(ctx).Errorf("Invalid ClusterImagePolicy level policy: %v", err)
 			return err
 		}
-	}
-	if cip.Spec.Policy != nil && cip.Spec.Policy.Remote != nil {
-		err := r.inlinePolicyURL(ctx, cip.Spec.Policy)
-		if err != nil {
-			logging.FromContext(ctx).Errorf("Failed to read policy url %s: %v", cip.Spec.Policy.Remote.URL.String(), err)
+		if cip.Spec.Policy.ConfigMapRef != nil {
+			err := r.inlineAndTrackConfigMap(ctx, cip, cip.Spec.Policy)
+			if err != nil {
+				logging.FromContext(ctx).Errorf("Failed to read configmap %q: %v", cip.Spec.Policy.ConfigMapRef.Name, err)
+				return err
+			}
+		}
+		if cip.Spec.Policy.Remote != nil {
+			err := r.inlinePolicyURL(ctx, cip.Spec.Policy)
+			if err != nil {
+				logging.FromContext(ctx).Errorf("Failed to read policy url %s: %v", cip.Spec.Policy.Remote.URL.String(), err)
+				return err
+			}
+		}
+		if err := validateInlinedPolicy(cip.Spec.Policy); err != nil {
+			logging.FromContext(ctx).Errorf("Invalid ClusterImagePolicy level policy: %v", err)
 			return err
 		}
 	}
 	return nil
 }
 
+// validatePolicySources ensures that a policy has exactly one source and that
+// repository configuration (fetchConfigFile/include*) is only requested by a
+// ClusterImagePolicy level policy. A policy that is persisted without being
+// inlined, or one that mixes sources, must never be allowed to reach the
+// admission webhook because the reconciler would otherwise silently choose
+// one source over another.
+func validatePolicySources(policy *v1alpha1.Policy, allowCIPLevelFields bool) error {
+	if policy == nil {
+		return nil
+	}
+	sources := 0
+	if policy.Data != "" {
+		sources++
+	}
+	if policy.ConfigMapRef != nil {
+		sources++
+	}
+	if policy.Remote != nil {
+		sources++
+	}
+	switch {
+	case sources == 0:
+		return apis.ErrMissingField("data", "configMapRef", "remote")
+	case sources > 1:
+		return apis.ErrMultipleOneOf("data", "configMapRef", "remote")
+	}
+	if policy.Type != "cue" && policy.Type != "rego" {
+		return apis.ErrInvalidValue(policy.Type, "type", "only [cue,rego] are supported at the moment")
+	}
+	if policy.ConfigMapRef != nil {
+		if policy.ConfigMapRef.Name == "" {
+			return apis.ErrMissingField("configMapRef.name")
+		}
+		if policy.ConfigMapRef.Key == "" {
+			return apis.ErrMissingField("configMapRef.key")
+		}
+	}
+	if policy.Remote != nil && policy.Remote.Sha256sum == "" {
+		return apis.ErrMissingField("remote.sha256sum")
+	}
+	if !allowCIPLevelFields {
+		if policy.FetchConfigFile != nil {
+			return apis.ErrDisallowedFields("fetchConfigFile")
+		}
+		if policy.IncludeSpec != nil {
+			return apis.ErrDisallowedFields("includeSpec")
+		}
+		if policy.IncludeObjectMeta != nil {
+			return apis.ErrDisallowedFields("includeObjectMeta")
+		}
+		if policy.IncludeTypeMeta != nil {
+			return apis.ErrDisallowedFields("includeTypeMeta")
+		}
+	}
+	return nil
+}
+
+// validateInlinedPolicy verifies that a policy was fully inlined and that no
+// remote or ConfigMap source is left behind.
+func validateInlinedPolicy(policy *v1alpha1.Policy) error {
+	if policy == nil {
+		return nil
+	}
+	if policy.Data == "" || policy.Remote != nil || policy.ConfigMapRef != nil {
+		return fmt.Errorf("policy was not fully inlined: data, configMapRef, and remote must resolve to exactly one inline data source")
+	}
+	return nil
+}
+
 func (r *Reconciler) inlinePolicyURL(ctx context.Context, policyRef *v1alpha1.Policy) error {
+	if policyRef == nil || policyRef.Remote == nil {
+		return fmt.Errorf("policy has no remote source")
+	}
+	if policyRef.Data != "" || policyRef.ConfigMapRef != nil {
+		return fmt.Errorf("refusing to replace inline or ConfigMap policy data with policy url %q", policyRef.Remote.URL.String())
+	}
 	logging.FromContext(ctx).Infof("inlining policy url %q", policyRef.Remote.URL.String())
 	resp, err := http.Get(policyRef.Remote.URL.String())
 	if err != nil {
@@ -329,6 +432,12 @@ func (r *Reconciler) inlinePolicyURL(ctx context.Context, policyRef *v1alpha1.Po
 // Additionally, we set up a tracker so we will be notified if the ConfigMap
 // is modified.
 func (r *Reconciler) inlineAndTrackConfigMap(ctx context.Context, cip *v1alpha1.ClusterImagePolicy, policyRef *v1alpha1.Policy) error {
+	if policyRef == nil || policyRef.ConfigMapRef == nil {
+		return fmt.Errorf("policy has no configmap source")
+	}
+	if policyRef.Data != "" || policyRef.Remote != nil {
+		return fmt.Errorf("refusing to replace inline or remote policy data with configmap %q", policyRef.ConfigMapRef.Name)
+	}
 	cmName := policyRef.ConfigMapRef.Name
 	keyName := policyRef.ConfigMapRef.Key
 	if err := r.tracker.TrackReference(tracker.Reference{

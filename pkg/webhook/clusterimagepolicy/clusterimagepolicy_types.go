@@ -351,18 +351,10 @@ func convertAttestationsV1Alpha1ToWebhook(in []v1alpha1.Attestation) []Attestati
 		if inAtt.Policy != nil {
 			outAtt.Type = inAtt.Policy.Type
 			outAtt.Data = inAtt.Policy.Data
-			if inAtt.Policy.FetchConfigFile != nil {
-				outAtt.FetchConfigFile = ptr.Bool(*inAtt.Policy.FetchConfigFile)
-			}
-			if inAtt.Policy.IncludeSpec != nil {
-				outAtt.IncludeSpec = ptr.Bool(*inAtt.Policy.IncludeSpec)
-			}
-			if inAtt.Policy.IncludeObjectMeta != nil {
-				outAtt.IncludeObjectMeta = ptr.Bool(*inAtt.Policy.IncludeObjectMeta)
-			}
-			if inAtt.Policy.IncludeTypeMeta != nil {
-				outAtt.IncludeTypeMeta = ptr.Bool(*inAtt.Policy.IncludeTypeMeta)
-			}
+			// Repository configuration (fetchConfigFile/include*) is only
+			// meaningful for the ClusterImagePolicy level policy. Do not
+			// propagate it from an attestation policy into the persisted
+			// representation consumed by the admission webhook.
 		}
 		ret = append(ret, outAtt)
 	}
